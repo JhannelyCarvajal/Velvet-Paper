@@ -1,0 +1,1 @@
+import {repository} from "./repository.js";export const service={list:(q)=>repository.list({q,page:1,size:100}),detail:async(id)=>{const p=await repository.byId(id);if(!p)throw Object.assign(new Error("Producto no encontrado"),{status:404});return p}};

@@ -1,0 +1,1 @@
+import {service} from "./service.js";export const list=async(req,res,next)=>{try{res.json({productos:await service.list(String(req.query.q||""))})}catch(e){next(e)}};export const detail=async(req,res,next)=>{try{res.json({producto:await service.detail(req.params.id)})}catch(e){next(e)}};

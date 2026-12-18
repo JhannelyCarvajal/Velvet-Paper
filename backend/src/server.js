@@ -1,0 +1,1 @@
+import {app} from "./app.js";import {config} from "./config/config.js";import {prisma} from "./config/prisma.js";const server=app.listen(config.port,()=>console.log(`API Velvet Paper: ${config.port}`));for(const sig of ["SIGINT","SIGTERM"])process.on(sig,()=>server.close(async()=>{await prisma.$disconnect();process.exit(0)}));

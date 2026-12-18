@@ -1,0 +1,1 @@
+import {Router} from "express";import * as c from "./controller.js";import {auth,soloComprador} from "../../middleware/auth.js";const r=Router();r.use(auth,soloComprador);r.get("/",c.list);r.put("/:productId",c.toggle);export default r;

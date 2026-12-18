@@ -1,0 +1,1 @@
+import {service} from "./service.js";export const list=async(req,res,next)=>{try{res.json({favorites:await service.list(req.user.sub)})}catch(e){next(e)}};export const toggle=async(req,res,next)=>{try{res.json(await service.toggle(req.user.sub,req.params.productId))}catch(e){next(e)}};

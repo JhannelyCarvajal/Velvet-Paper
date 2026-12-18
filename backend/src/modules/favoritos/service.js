@@ -1,0 +1,1 @@
+import {repository} from "./repository.js";export const service={list:repository.list,toggle:async(u,p)=>{const old=await repository.find(u,p);if(old){await repository.remove(old.id);return {favorite:false}}await repository.add(u,p);return {favorite:true}}};
