@@ -273,3 +273,41 @@ model NotebookRequest {
   @@index([userId, createdAt])
   @@map("custom_notebook_requests")
 }
+
+model Reward {
+  id Int @id
+  name String @db.VarChar(120)
+  active Boolean @default(true)
+  redemptions RewardRedemption[]
+  @@map("rewards")
+}
+
+model RewardRedemption {
+  id BigInt @id @default(autoincrement())
+  userId BigInt @map("user_id")
+  rewardId Int @map("reward_id")
+  staffId BigInt @map("staff_id")
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  reward Reward @relation(fields: [rewardId], references: [id])
+  @@index([userId])
+  @@map("reward_redemptions")
+}
+
+model StaffAudit {
+  id BigInt @id @default(autoincrement())
+  staffId BigInt @map("staff_id")
+  action String @db.VarChar(120)
+  target String @db.VarChar(120)
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  @@map("staff_audit")
+}
+
+model StockMovement {
+  id BigInt @id @default(autoincrement())
+  variantId BigInt @map("variant_id")
+  staffId BigInt @map("staff_id")
+  quantity Int
+  reason String @db.VarChar(200)
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  @@map("staff_stock_movements")
+}
