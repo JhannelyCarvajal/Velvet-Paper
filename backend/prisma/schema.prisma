@@ -269,6 +269,7 @@ model NotebookRequest {
   updatedAt         DateTime              @updatedAt @map("updated_at") @db.Timestamptz(6)
   user              User                  @relation(fields: [userId], references: [id], onDelete: Restrict)
   design            NotebookDesign?       @relation(fields: [designId], references: [id], onDelete: SetNull)
+  rewardRedemption  RewardRedemption?
 
   @@index([userId, createdAt])
   @@map("custom_notebook_requests")
@@ -289,6 +290,8 @@ model RewardRedemption {
   staffId BigInt @map("staff_id")
   createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
   reward Reward @relation(fields: [rewardId], references: [id])
+  notebookRequestId BigInt? @unique @map("notebook_request_id")
+  notebookRequest NotebookRequest? @relation(fields: [notebookRequestId], references: [id], onDelete: Restrict)
   @@index([userId])
   @@map("reward_redemptions")
 }

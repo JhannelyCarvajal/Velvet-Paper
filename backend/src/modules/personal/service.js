@@ -2,6 +2,7 @@ import bcrypt from "bcryptjs";
 import { randomBytes } from "node:crypto";
 import { z } from "zod";
 import { prisma } from "../../config/prisma.js";
+import {canjearCuaderno} from "./fidelidad.js";
 
 const fail = (message, status = 400) => Object.assign(new Error(message), { status });
 const admin = user => { if (user.role !== "ADMIN") throw fail("Solo el administrador puede realizar esta acción.", 403); };
@@ -12,16 +13,31 @@ const orders = { user:{select:publicUser}, items:true, payment:true };
 const customerOnly = { role:"CUSTOMER" };
 
 export async function resumen() {
-  const [pending, low, requests, delivered] = await Promise.all([
+  const start=new Date();start.setHours(0,0,0,0);
+  const week=new Date(start.getTime()-6*86400000);
+  const [pending,low,requests,delivered,customers,weekOrders,recent,notebooks]=await Promise.all([
     prisma.order.count({where:{status:{in:["PENDING","PAYMENT_REVIEW","CONFIRMED","PREPARING","READY","OUT_FOR_DELIVERY"]}}}),
-    prisma.productVariant.count({where:{active:true,stock:{lte:5}}}),
+    prisma.productVariant.count({where:{active:true,stock:{lt:20}}}),
     prisma.notebookRequest.count({where:{status:"RECEIVED"}}),
     prisma.order.count({where:{status:"DELIVERED"}}),
+    prisma.user.count({where:{role:"CUSTOMER",isActive:true}}),
+    prisma.order.findMany({where:{createdAt:{gte:week}},include:{payment:true,items:true}}),
+    prisma.order.findMany({orderBy:{createdAt:"desc"},take:5,select:{number:true,status:true,total:true,createdAt:true}}),
+    prisma.notebookRequest.count({where:{status:"COMPLETED",updatedAt:{gte:start}}})
   ]);
-  return {pending,low,requests,delivered};
+  const paid=weekOrders.filter(o=>o.status!=="CANCELLED"&&(["APPROVED","PAID"].includes(o.payment?.status)||o.status==="DELIVERED"));
+  const today=paid.filter(o=>new Date(o.createdAt)>=start);
+  const days=Array.from({length:7},(_,i)=>{
+    const from=new Date(week.getTime()+i*86400000),to=new Date(from.getTime()+86400000);
+    const rows=paid.filter(o=>new Date(o.createdAt)>=from&&new Date(o.createdAt)<to);
+    return {date:from.toISOString(),count:rows.length,total:rows.reduce((n,o)=>n+Number(o.total),0)};
+  });
+  const products=new Map();
+  for(const o of paid)for(const i of o.items)products.set(i.productSnapshot,(products.get(i.productSnapshot)||0)+i.quantity);
+  return {pending,low,requests,delivered,customers,notebooks,todayCount:today.length,todayTotal:today.reduce((n,o)=>n+Number(o.total),0),days,recent,products:[...products].sort((a,b)=>b[1]-a[1]).slice(0,5)};
 }
 
-export async function listar(user, section) {
+export async function listar(user, section, query={}) {
   switch (section) {
     case "pedidos": return prisma.order.findMany({include:orders,orderBy:{createdAt:"desc"},take:200});
     case "inventario": return prisma.productVariant.findMany({include:{product:{include:{category:true}}},orderBy:{sku:"asc"}});
@@ -29,9 +45,18 @@ export async function listar(user, section) {
     case "categorias": admin(user); return prisma.category.findMany({orderBy:{name:"asc"}});
     case "clientes": return prisma.user.findMany({where:customerOnly,select:publicUser,orderBy:{createdAt:"desc"},take:300});
     case "personal": admin(user); return prisma.user.findMany({where:{role:{in:["EMPLOYEE","ADMIN"]}},select:publicUser});
-    case "cuadernos": return prisma.notebookRequest.findMany({include:{user:{select:publicUser},design:true},orderBy:{createdAt:"desc"},take:200});
+    case "cuadernos": {
+      const [requests,balances,used]=await Promise.all([
+        prisma.notebookRequest.findMany({include:{user:{select:publicUser},design:true},orderBy:{createdAt:"desc"},take:200}),
+        listar(user,"estrellas"),
+        prisma.$queryRaw`SELECT notebook_request_id FROM reward_redemptions WHERE notebook_request_id IS NOT NULL`
+      ]);
+      const balance=new Map(balances.map(r=>[String(r.id),Math.max(0,Number(r.earned)-Number(r.spent))]));
+      const redeemed=new Set(used.map(r=>String(r.notebook_request_id)));
+      return requests.map(r=>({...r,starBalance:balance.get(String(r.userId))||0,freeReward:redeemed.has(String(r.id))}));
+    }
     case "planes": admin(user); return prisma.notebookDesign.findMany({orderBy:{id:"asc"}});
-    case "canjes": return prisma.$queryRaw`SELECT r.id,r.reward_id AS "rewardId",r.created_at AS "createdAt",w.name AS "rewardName",u.first_name AS "firstName",u.last_name AS "lastName",s.email AS "staffEmail" FROM reward_redemptions r JOIN rewards w ON w.id=r.reward_id JOIN users u ON u.id=r.user_id JOIN users s ON s.id=r.staff_id ORDER BY r.id DESC LIMIT 200`;
+    case "canjes": return prisma.$queryRaw`SELECT r.id,r.reward_id AS "rewardId",r.created_at AS "createdAt",w.name AS "rewardName",u.first_name AS "firstName",u.last_name AS "lastName",s.email AS "staffEmail" FROM reward_redemptions r JOIN rewards w ON w.id=r.reward_id JOIN users u ON u.id=r.user_id JOIN users s ON s.id=r.staff_id ORDER BY r.id DESC`;
     case "premios": return prisma.$queryRaw`SELECT id,name,active,description,reference_price AS "referencePrice" FROM rewards ORDER BY id`;
     case "estrellas": return prisma.$queryRaw`SELECT u.id,u.email,u.first_name AS "firstName",u.last_name AS "lastName", (SELECT count(*) FROM orders o WHERE o.user_id=u.id AND o.total>=20 AND o.status<>'CANCELLED' AND (o.status='DELIVERED' OR EXISTS(SELECT 1 FROM payments p WHERE p.order_id=o.id AND p.status IN ('APPROVED','PAID')))) + (SELECT count(*) FROM custom_notebook_requests n WHERE n.user_id=u.id AND n.status='COMPLETED' AND n.quoted_price>25) AS earned, (SELECT coalesce(sum(r.reward_id),0) FROM reward_redemptions r WHERE r.user_id=u.id) AS spent FROM users u WHERE u.role='CUSTOMER' ORDER BY u.id`;
     case "reportes": {
@@ -41,7 +66,13 @@ export async function listar(user, section) {
       for(const o of rows) for(const i of o.items) products.set(i.productSnapshot,(products.get(i.productSnapshot)||0)+i.quantity);
       return {total:rows.reduce((n,o)=>n+Number(o.total),0),count:rows.length,orders:rows,products:[...products].sort((a,b)=>b[1]-a[1])};
     }
-    case "auditoria": admin(user); return prisma.$queryRaw`SELECT a.*,u.email FROM staff_audit a JOIN users u ON u.id=a.staff_id ORDER BY a.id DESC LIMIT 200`;
+    case "auditoria": {
+      admin(user);
+      const days={semana:7,mes:30,tres:90,seis:180,anio:365}[query.periodo];
+      const since=new Date(Date.now()-(days||0)*86400000);
+      if(days)return prisma.$queryRaw`SELECT a.*,u.email FROM staff_audit a JOIN users u ON u.id=a.staff_id WHERE a.created_at>=${since} ORDER BY a.id DESC`;
+      return prisma.$queryRaw`SELECT a.*,u.email FROM staff_audit a JOIN users u ON u.id=a.staff_id ORDER BY a.id DESC`;
+    }
     case "movimientos": return prisma.$queryRaw`SELECT * FROM staff_stock_movements ORDER BY id DESC LIMIT 200`;
     default: throw fail("Sección no encontrada.",404);
   }
@@ -49,6 +80,7 @@ export async function listar(user, section) {
 
 const staffSchema=z.object({email:z.string().email().toLowerCase().refine(v=>v.endsWith("@velvet.com")),firstName:z.string().trim().min(1).max(100),lastName:z.string().trim().min(1).max(100),phone:z.string().regex(/^\+591[0-9]{8}$/),address:z.string().trim().min(1).max(150),identificationNumber:z.string().trim().min(1).max(20),password:z.string().min(9)});
 export async function crear(user, section, body) {
+  if(section==="canje-cuaderno") return canjearCuaderno(user,body.requestId);
   if(section==="personal") {
     admin(user); const {password,...data}=staffSchema.parse(body);
     return prisma.$transaction(async tx=>{
@@ -77,6 +109,7 @@ export async function crear(user, section, body) {
   }
   if(section==="canjes") {
     const d=z.object({userId:z.string(),rewardId:z.number().int()}).parse(body);
+    if(d.rewardId===50)throw fail("Canjea el cuaderno desde su solicitud.");
     return prisma.$transaction(async tx=>{
       await tx.$queryRaw`SELECT id FROM users WHERE id=${id(d.userId)} AND role='CUSTOMER' FOR UPDATE`;
       const rows=await tx.$queryRaw`SELECT (SELECT count(*) FROM orders o WHERE o.user_id=${id(d.userId)} AND o.total>=20 AND o.status<>'CANCELLED' AND (o.status='DELIVERED' OR EXISTS(SELECT 1 FROM payments p WHERE p.order_id=o.id AND p.status IN ('APPROVED','PAID')))) + (SELECT count(*) FROM custom_notebook_requests WHERE user_id=${id(d.userId)} AND status='COMPLETED' AND quoted_price>25) - (SELECT coalesce(sum(reward_id),0) FROM reward_redemptions WHERE user_id=${id(d.userId)}) AS balance, EXISTS(SELECT 1 FROM rewards WHERE id=${d.rewardId} AND active) AS available, EXISTS(SELECT 1 FROM users WHERE id=${id(d.userId)} AND role='CUSTOMER') AS customer`;
@@ -121,9 +154,10 @@ export async function actualizar(user, section, target, body) {
       if(d.status==="DELIVERED" && old.payment?.method==="QR_TRANSFER" && d.paymentStatus!=="APPROVED" && old.payment.status!=="APPROVED") throw fail("Confirma primero el pago QR.");
       if(old.payment?.method==="QR_TRANSFER"&&d.status==="CONFIRMED"&&d.paymentStatus!=="APPROVED"&&old.payment.status!=="APPROVED") throw fail("Confirma primero el pago QR.");
       if(d.status==="READY"&&old.deliveryType!=="PICKUP" || d.status==="OUT_FOR_DELIVERY"&&old.deliveryType!=="DELIVERY") throw fail("Estado incompatible con la entrega.");
-      if(d.status==="DELIVERED"&&old.payment?.method==="PAY_ON_DELIVERY"&&d.paymentStatus!=="PAID"&&old.payment.status!=="PAID") throw fail("Registra el cobro de delivery.");
+      const cashDelivered=d.status==="DELIVERED" && old.payment?.method==="PAY_ON_DELIVERY";
       const changed=await tx.order.updateMany({where:{id:old.id,status:old.status},data:d.status?{status:d.status}:{updatedAt:new Date()}});
       if(!changed.count) throw fail("El pedido cambió. Actualiza la página.",409);
+      if(cashDelivered && old.payment.status!=="PAID") await tx.payment.update({where:{id:old.payment.id},data:{status:"PAID",paidAt:new Date()}});
       if(d.paymentStatus&&old.payment) await tx.payment.update({where:{id:old.payment.id},data:{status:d.paymentStatus,...(d.paymentStatus==="PAID"||d.paymentStatus==="APPROVED"?{paidAt:new Date()}:{})}});
       if(d.status==="CANCELLED") for(const item of old.items) await tx.productVariant.update({where:{id:item.variantId},data:{stock:{increment:item.quantity}}});
       await audit(tx,user,"Actualizar pedido",target);return {ok:true};
@@ -134,8 +168,10 @@ export async function actualizar(user, section, target, body) {
     return prisma.$transaction(async tx=>{
       const old=await tx.notebookRequest.findUnique({where:{id:id(target)}});
       if(!old || ["COMPLETED","REJECTED"].includes(old.status)) throw fail("La solicitud está cerrada o no existe.",409);
+      const [reward]=await tx.$queryRaw`SELECT EXISTS(SELECT 1 FROM reward_redemptions WHERE notebook_request_id=${old.id}) AS free`;
       const price=d.quotedPrice??Number(old.quotedPrice||0);
-      if(d.status==="COMPLETED" && !(price>0))throw fail("Indica el importe final del cuaderno.");
+      if(reward.free && price!==0)throw fail("Este cuaderno ya fue canjeado gratis.");
+      if(d.status==="COMPLETED" && !reward.free && !(price>0))throw fail("Indica el importe final del cuaderno.");
       const changed=await tx.notebookRequest.updateMany({where:{id:old.id,status:old.status},data:{...d,contactedAt:d.status==="QUOTED"?new Date():undefined}});
       if(!changed.count)throw fail("La solicitud cambió. Actualiza la página.",409);
       const row=await tx.notebookRequest.findUnique({where:{id:old.id}});await audit(tx,user,"Actualizar cuaderno",target);return row});
